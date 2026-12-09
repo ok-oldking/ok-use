@@ -92,6 +92,11 @@ def classify(desk, uia, window) -> dict:
         return out
     tree = uia.tree_summary(hwnd)
     out['accessibility'] = tree
+    popups = w.owned_popups(hwnd)
+    if popups:
+        out['popups'] = [w.popup_info(p) for p in popups[:3]]
+        out['popup_note'] = ('dialogs owned by this window are open: find_elements and element_text on the window '
+                             'include them' + ('; it is blocked by a modal one' if w.modal_popup(hwnd) else ''))
     sessions = _session_pids()
     if proc in BROWSERS:
         kind = 'session_browser' if info['pid'] in sessions else 'user_browser'

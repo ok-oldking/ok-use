@@ -123,6 +123,11 @@ class Desktop:
             return 'background' if hwnd else 'foreground'
         if mode == 'background' and not hwnd:
             raise ValueError('background mode needs a window')
+        if mode == 'background':
+            blocker = w.modal_popup(hwnd)
+            if blocker:  # posted input reaches a disabled window and would bypass the app's dialog
+                raise ValueError(f'window {hwnd} is blocked by modal popup {blocker} ({w.window_text(blocker)!r}): '
+                                 f'answer it first (find_elements(window={blocker}) or window={blocker})')
         return mode
 
     def _frame(self, hwnd: int) -> Frame:
@@ -206,6 +211,19 @@ class Desktop:
                 'real_size': [real.width, real.height], 'scale': round(scale, 4), 'method': used}
         if hwnd:
             info['window'] = {'hwnd': hwnd, 'title': w.window_text(hwnd)}
+            popups = w.owned_popups(hwnd)
+            if popups:
+                # A window capture shows only this window: list the dialogs on top of it, which the image lacks.
+                info['popups'] = []
+                for p in popups[:3]:
+                    entry = w.popup_info(p)
+                    pl, pt, pw, ph = w.window_rect(p)
+                    entry['rect'] = self.screen_rect_to_frame(hwnd, pl, pt, pl + pw, pt + ph)
+                    info['popups'].append(entry)
+                info['popup_note'] = ('popups owned by this window are open and not in this image; rects are in '
+                                      'this frame. screenshot(window=<popup window>) or find_elements to see them.')
+                if w.modal_popup(hwnd):
+                    info['popup_note'] += ' The window is blocked by a modal popup.'
             f = w.window_dpi_factor(hwnd)
             if abs(f - 1) > 0.01:
                 info['dpi_virtualized'] = f'DPI-unaware window: real_size is its logical size ({round(1 / f, 2)}x on screen)'

@@ -128,7 +128,8 @@ def build_server(desktop=None):
 
         Sets the coordinate frame for later actions on the same target. The image is scaled to fit
         max_size on its long edge (0 = full resolution). method for windows: auto | printwindow
-        (works while covered) | screen (copies what is visible). format: png | jpeg | webp."""
+        (works while covered) | screen (copies what is visible). format: png | jpeg | webp.
+        A window capture lacks the dialogs it owns: they are listed under `popups` with their rects."""
         data, info = desk.screenshot(window, monitor, max_size, format, method)
         return image_result(data, info, format)
 
@@ -179,7 +180,9 @@ def build_server(desktop=None):
         name: case-insensitive substring. role: button, edit, checkbox, combobox, listitem, menuitem, tabitem,
         treeitem, hyperlink, text, document, radiobutton, slider, ... ("button|hyperlink" for several).
         interactive_only: only controls you can act on. within: an element id to search inside it.
-        With no filters, lists the named and interactive elements. Ids work with element_action and
+        With no filters, lists the named and interactive elements. Dialogs and prompts the window owns
+        (separate windows on top of it) are searched too and listed under `popups`; a window blocked by a
+        modal one refuses actions until it is answered. Ids work with element_action and
         element_text until the UI changes. Works on covered windows; costs far fewer tokens than a screenshot."""
         return uia.find(window, name, role, automation_id, interactive_only, within, max_results, include_offscreen)
 

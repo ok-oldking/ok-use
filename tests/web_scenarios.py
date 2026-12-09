@@ -2,6 +2,7 @@
 and common public sites. Forms on public sites are filled in, never submitted."""
 import atexit
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -53,7 +54,9 @@ class Browser:
         self.proc = subprocess.Popen(
             [exe, '--user-data-dir=' + str(self.root / 'profile'), '--remote-debugging-port=0',
              '--no-startup-window', '--no-first-run', '--no-default-browser-check', '--disable-extensions',
-             '--force-renderer-accessibility', '--disable-features=msEdgeSidebarV2,EdgeCollections'],
+             # msImplicitSignin: Edge would sign the throwaway profile into the Windows account, sync the
+             # user's data into it and show a "Sync your profile" popup over the window.
+             '--force-renderer-accessibility', '--disable-features=msEdgeSidebarV2,EdgeCollections,msImplicitSignin'],
             startupinfo=si, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         portfile = self.root / 'profile' / 'DevToolsActivePort'
         for _ in range(150):
@@ -67,13 +70,21 @@ class Browser:
         self.session = self.browser.new_browser_cdp_session()
         atexit.register(self.close)
 
-    def pids(self):
+    def _procs(self):
+        """Every process of this browser: Edge's launcher exits and hands over to a new browser process, so
+        they are found by their profile folder, not as children of the process started here."""
         import psutil
-        try:
-            p = psutil.Process(self.proc.pid)
-            return {p.pid} | {c.pid for c in p.children(recursive=True)}
-        except psutil.Error:
-            return {self.proc.pid}
+        out = []
+        for p in psutil.process_iter(['cmdline']):
+            try:
+                if any(str(self.root) in a for a in p.info['cmdline'] or ()):
+                    out.append(p)
+            except psutil.Error:
+                pass
+        return out
+
+    def pids(self):
+        return {self.proc.pid} | {p.pid for p in self._procs()}
 
     def open(self, url, title_hint=None, timeout=30):
         """Open url in a new background window; return (page, hwnd)."""
@@ -103,12 +114,18 @@ class Browser:
         except Exception:  # noqa: BLE001
             pass
         import psutil
-        try:
-            for child in psutil.Process(self.proc.pid).children(recursive=True):
-                child.kill()
-        except psutil.Error:
-            pass
+        for p in self._procs():
+            try:
+                p.kill()
+            except psutil.Error:
+                pass
         self.proc.kill()
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(.5)  # child processes release their profile files
+        shutil.rmtree(self.root, ignore_errors=True)
 
 
 def _prepare(ctx, browser, url, title_hint=None):

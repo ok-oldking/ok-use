@@ -41,6 +41,32 @@ $button.Text = 'Submit test'; $button.Location = New-Object Drawing.Point(110, 2
 $button.Add_Click({ $script:submissions++; $count.Text = "Submissions: $script:submissions" })
 $form.Controls.Add($button)
 
+# A modal dialog owned by the form: it disables the form until OK, like an app's own prompt.
+$result = New-Object Windows.Forms.Label
+$result.Text = 'Dialog result: none'
+$result.Location = New-Object Drawing.Point(220, 285); $result.Width = 180
+$form.Controls.Add($result)
+$open = New-Object Windows.Forms.Button
+$open.Text = 'Open dialog'; $open.Location = New-Object Drawing.Point(110, 280); $open.Width = 100
+$open.Add_Click({
+    $dlg = New-Object Windows.Forms.Form
+    $dlg.Text = 'ok-use WinForms dialog'
+    $dlg.Size = New-Object Drawing.Size(300, 160)
+    $dlg.StartPosition = 'Manual'
+    $dlg.Location = New-Object Drawing.Point(90, 120)
+    $dlg.ShowInTaskbar = $false
+    $field = New-Object Windows.Forms.TextBox
+    $field.AccessibleName = 'Dialog name'
+    $field.Location = New-Object Drawing.Point(10, 10); $field.Width = 260
+    $ok = New-Object Windows.Forms.Button
+    $ok.Text = 'OK'; $ok.Location = New-Object Drawing.Point(10, 50)
+    $ok.DialogResult = 'OK'
+    $dlg.Controls.Add($field); $dlg.Controls.Add($ok); $dlg.AcceptButton = $ok
+    if ($dlg.ShowDialog($form) -eq 'OK') { $result.Text = "Dialog result: $($field.Text)" }
+    $dlg.Dispose()
+})
+$form.Controls.Add($open)
+
 # Start without taking the foreground: the harness owns it.
 $form.ShowInTaskbar = $true
 [void]$form.ShowDialog()

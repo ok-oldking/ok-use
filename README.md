@@ -189,6 +189,13 @@ Editable autocomplete controls require selecting an actual option. Unsupported o
 If a provider unexpectedly activates its window, ok-use restores the previous window and reports the
 violation; it does not take focus from an unrelated app the user switched to.
 
+Dialogs, prompts and menus a window owns are separate windows on top of it, so its accessibility tree and
+window screenshots do not contain them. `find_elements` and `element_text` on the window also read its
+open popups (listed under `popups`, with element ids that work in the background), screenshots and
+`inspect_window` list them, and `element_action` reports a popup that an action opened. While a modal
+dialog blocks a window, background actions on that window are refused until the dialog is answered:
+posted messages would otherwise bypass it.
+
 Each tool call is a model round trip that re-sends the whole conversation, so the number of calls is
 what a task costs. The `batch` tool runs a list of steps in one call: a form's fields plus Submit, a run
 of calculator buttons, several clicks from one screenshot. Steps are `{"tool": "<name>", ...arguments}`,

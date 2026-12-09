@@ -201,6 +201,44 @@ def scenario_winforms(ctx):
     ctx.act(hwnd, 'Banana', 'listitem', 'select', check=ctx.expect_selected(hwnd, 'Banana', 'listitem'))
     ctx.act(hwnd, 'Enabled', 'checkbox', 'toggle')
     ctx.act(hwnd, 'Submit test', 'button', 'invoke', check=ctx.expect_text(hwnd, 'Submissions: 1'))
+    popup_steps(ctx, hwnd)
+
+
+def popup_steps(ctx, hwnd):
+    """A modal dialog owned by the target: opened, answered and closed in the background, never in front."""
+    dialog = []
+
+    def find_dialog():
+        for _ in range(30):
+            found = ctx.call('find_elements', window=hwnd).get('popups') or []
+            if found and any('"OK"' in line for line in found[0].get('elements', [])):
+                dialog[:] = [found[0]['window']]
+                return
+            time.sleep(.1)
+        raise StepFailed('find_elements on the window did not report the dialog')
+
+    ctx.act(hwnd, 'Open dialog', 'button', 'invoke', check=find_dialog)
+
+    def refused():
+        eid = ctx.element(hwnd, 'Submit test', 'button')
+        try:
+            ctx.call('element_action', element=eid, action='invoke')
+        except ToolError as e:
+            if 'blocked by modal popup' in str(e):
+                return 'refused'
+            raise
+        raise StepFailed('acting on the window behind a modal dialog was not refused')
+    ctx.step('act behind the modal dialog is refused', refused)
+    if not dialog:
+        return
+    ctx.act(dialog[0], 'Dialog name', 'edit', 'set_value', 'Grace',
+            check=ctx.expect_value(dialog[0], 'Dialog name', 'edit', 'Grace'))
+
+    def closed():
+        ctx.expect_text(hwnd, 'Dialog result: Grace')()
+        if ctx.call('find_elements', window=hwnd).get('popups'):
+            raise StepFailed('the dialog is still reported open')
+    ctx.act(dialog[0], 'OK', 'button', 'invoke', check=closed)
 
 
 def scenario_wpf(ctx):
@@ -328,6 +366,7 @@ def all_scenarios(args):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")  # a cp1252 console cannot print the test text
     ap = argparse.ArgumentParser()
     ap.add_argument('--only', help='comma-separated scenario names')
     ap.add_argument('--list', action='store_true')

@@ -59,6 +59,7 @@ _sig(user32.BringWindowToTop, BOOL, HWND)
 _sig(user32.ShowWindow, BOOL, HWND, ctypes.c_int)
 _sig(user32.SetWindowPos, BOOL, HWND, HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, UINT)
 _sig(user32.GetAncestor, HWND, HWND, UINT)
+_sig(user32.GetWindow, HWND, HWND, UINT)
 _sig(user32.GetWindowLongPtrW, ctypes.c_ssize_t, HWND, ctypes.c_int)
 _sig(user32.PostMessageW, BOOL, HWND, UINT, WPARAM, LPARAM)
 _sig(user32.SendMessageTimeoutW, LPARAM, HWND, UINT, WPARAM, LPARAM, UINT, UINT, ctypes.POINTER(ULONG_PTR))
@@ -341,6 +342,44 @@ def enum_children(hwnd) -> list[int]:
 
     user32.EnumChildWindows(hwnd, WNDENUMPROC(cb), 0)
     return out
+
+
+GW_OWNER = 4
+POPUP_NOISE = {'tooltips_class32', 'ime', 'msctfime ui', 'sysshadow', 'comboboxlistshadow'}
+
+
+def owned_popups(hwnd) -> list[int]:
+    """Visible top-level windows owned by hwnd (directly or through another owned window): dialogs, sign-in
+    and sync prompts, menus, a native select's drop-down. Topmost first. They are separate windows, so the
+    owner's accessibility tree and screenshots do not include them."""
+    hwnd = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
+    out = []
+    for h in enum_windows():
+        if h == hwnd or class_name(h).lower() in POPUP_NOISE:
+            continue
+        o, depth = user32.GetWindow(h, GW_OWNER), 0
+        while o and o != hwnd and depth < 8:
+            o, depth = user32.GetWindow(o, GW_OWNER), depth + 1
+        if o == hwnd:
+            _l, _t, cw, ch = window_rect(h)
+            if cw > 4 and ch > 4:
+                out.append(h)
+    return out
+
+
+def modal_popup(hwnd) -> int:
+    """The owned popup that blocks hwnd, when hwnd is disabled because a modal dialog is open; else 0."""
+    hwnd = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
+    if user32.IsWindowEnabled(hwnd):
+        return 0
+    for h in owned_popups(hwnd):
+        if user32.IsWindowEnabled(h):
+            return h
+    return 0
+
+
+def popup_info(h) -> dict:
+    return {'window': h, 'title': window_text(h), 'class': class_name(h)}
 
 
 def is_window(hwnd) -> bool:

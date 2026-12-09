@@ -246,5 +246,31 @@ class BackgroundActions(unittest.TestCase):
             self.uia._msaa_combo(self.el, self.acc, 0, 'Norway', 7)
 
 
+class Popups(unittest.TestCase):
+    def test_owned_popups_follow_the_owner_chain_and_skip_noise(self):
+        from ok_use import win32 as w
+        owners = {10: 1, 11: 10, 12: 1, 13: 99, 14: 1}  # 11 is owned by a popup; 13 belongs to another window
+        classes = {10: 'Chrome_WidgetWin_1', 11: '#32770', 12: 'tooltips_class32', 13: '#32770', 14: 'Small'}
+        rects = {10: (0, 0, 300, 200), 11: (0, 0, 100, 80), 14: (0, 0, 2, 2)}
+        with patch.object(w, 'enum_windows', return_value=[11, 10, 12, 13, 14, 1]),                 patch.object(w.user32, 'GetAncestor', side_effect=lambda h, f: h),                 patch.object(w.user32, 'GetWindow', side_effect=lambda h, f: owners.get(h, 0)),                 patch.object(w, 'class_name', side_effect=lambda h: classes.get(h, 'Main')),                 patch.object(w, 'window_rect', side_effect=lambda h: rects.get(h, (0, 0, 50, 50))):
+            self.assertEqual(w.owned_popups(1), [11, 10])
+
+    def test_element_action_refuses_a_window_blocked_by_a_modal_dialog(self):
+        uia = Uia(Mock())
+        uia._element = Mock(return_value=(Mock(), 7))
+        uia._background = Mock()
+        with patch('ok_use.uia.w.modal_popup', return_value=9), patch('ok_use.uia.w.window_text', return_value='Save'):
+            with self.assertRaisesRegex(UiaError, 'blocked by modal popup 9'):
+                uia.act('e1', 'invoke')
+        uia._background.assert_not_called()
+
+    def test_background_input_refuses_a_window_blocked_by_a_modal_dialog(self):
+        from ok_use.control import Desktop
+        with patch('ok_use.control.w.modal_popup', return_value=9), patch('ok_use.control.w.window_text', return_value=''):
+            with self.assertRaisesRegex(ValueError, 'blocked by modal popup 9'):
+                Desktop._mode(Mock(), 7, 'background')
+            self.assertEqual(Desktop._mode(Mock(), 7, 'foreground'), 'foreground')
+
+
 if __name__ == '__main__':
     unittest.main()

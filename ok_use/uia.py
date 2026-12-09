@@ -61,6 +61,9 @@ CACHE_MAX = 3000
 ACTIONS = ('invoke', 'toggle', 'select', 'expand', 'collapse', 'set_value', 'scroll_into_view', 'focus')
 
 
+POPUP_MAX = 3  # owned popups searched along with a window
+
+
 class UiaError(RuntimeError):
     pass
 
@@ -202,8 +205,8 @@ class Uia:
                 roles.append(ROLES[r])
         max_results = max(1, min(500, int(max_results)))
 
-        def run(mod, auto):
-            root = root_el or auto.ElementFromHandle(hwnd)
+        def run(mod, auto, root_hwnd=None):
+            root = auto.ElementFromHandle(root_hwnd) if root_hwnd else root_el or auto.ElementFromHandle(hwnd)
             conds = []
             types = roles or (sorted(INTERACTIVE) if interactive_only else [])
             if types:
@@ -253,7 +256,28 @@ class Uia:
         if matched > len(lines):
             result['truncated'] = f'showing {len(lines)} of {matched}; narrow with name/role or raise max_results'
         result['coordinates'] = self.desk.frame_note(top)
-        if not lines and not (name or role or automation_id or within):
+        popups = [] if within else w.owned_popups(top)[:POPUP_MAX]
+        if popups:
+            # Dialogs and prompts the window owns are separate windows: search them too, so a popup that
+            # sits on top of the target (or blocks it) is never invisible to the caller.
+            result['popups'] = []
+            for p in popups:
+                entry = w.popup_info(p)
+                try:
+                    _fw, p_matched, p_found = self._call(lambda mod, auto, p=p: run(mod, auto, p))
+                    entry['elements'] = [self._line(self._remember(el, p), el, p) for el, _ in p_found]
+                    if p_matched > len(p_found):
+                        entry['truncated'] = f'showing {len(p_found)} of {p_matched}'
+                except Exception as e:  # noqa: BLE001  (a popup closing mid-search)
+                    entry['error'] = str(e)[:120]
+                result['popups'].append(entry)
+            blocker = w.modal_popup(top)
+            result['popup_note'] = (
+                (f'window {top} is blocked by modal popup {blocker}: act on that popup first. ' if blocker else
+                 'popups are open on top of this window. ') +
+                'Popup element ids work with element_action and element_text; their rects are in each popup\'s '
+                'own frame (screenshot(window=<popup window>) before clicking by coordinates).')
+        if not lines and not popups and not (name or role or automation_id or within):
             result['hint'] = ('This window exposes no accessibility elements (a game, a custom-drawn or '
                               'GPU-rendered app): use screenshot with click/key/type_text.')
         return result
@@ -277,6 +301,11 @@ class Uia:
         if action == 'set_value' and value is None:
             raise ValueError('set_value needs `value`')
         el, hwnd = self._element(element)
+        blocker = w.modal_popup(hwnd) if action not in ('focus', 'scroll_into_view') else 0
+        if blocker:
+            # Window messages and MSAA reach a disabled window too, which would bypass the app's dialog.
+            raise UiaError(f'window {hwnd} is blocked by modal popup {blocker} ({w.window_text(blocker)!r}): '
+                           f'answer it first, e.g. find_elements(window={blocker}), then act on this window')
         if action == 'select' and value is not None and \
                 self._call(lambda mod, auto: el.CurrentControlType) != ROLES['combobox']:
             raise UiaError('select(value=...) requires a combobox; select the option element directly')
@@ -336,6 +365,9 @@ class Uia:
             out['foreground_restored'] = True
         if w.foreground_window() != before and not restored and action != 'focus':
             out['note'] = 'the foreground window changed during the action'
+        popups = w.owned_popups(hwnd)
+        if popups:  # the action opened a dialog, or one was already open on top of the window
+            out['popups'] = [w.popup_info(p) for p in popups[:POPUP_MAX]]
         return out
 
     # Win32 control classes driven with messages (no activation)
@@ -762,7 +794,7 @@ class Uia:
         return w.focus_window(before) if w.is_window(before) else False
 
     # -- read ---------------------------------------------------------------------------
-    def text(self, element: str | None = None, window=None, max_chars: int = 4000) -> dict:
+    def text(self, element: str | None = None, window=None, max_chars: int = 4000, popups: bool = True) -> dict:
         if element:
             el, hwnd = self._element(element)
         else:
@@ -848,6 +880,17 @@ class Uia:
         out = {'source': kind, 'text': text[:max_chars]}
         if len(text) > max_chars:
             out['truncated'] = True
+        if el is None and popups:
+            popups = w.owned_popups(hwnd)[:POPUP_MAX]
+            if popups:  # dialogs on top of the window are separate windows: read them too
+                out['popups'] = []
+                for p in popups:
+                    entry = w.popup_info(p)
+                    try:
+                        entry['text'] = self.text(window=p, max_chars=min(max_chars, 2000), popups=False)['text']
+                    except Exception as e:  # noqa: BLE001
+                        entry['error'] = str(e)[:120]
+                    out['popups'].append(entry)
         return out
 
     # -- inspect ------------------------------------------------------------------------
