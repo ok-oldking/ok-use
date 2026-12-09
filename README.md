@@ -171,6 +171,14 @@ messages and everything else (Chromium pages and browsers included) through MSAA
 action methods would activate the target window, so `element_action` refuses when no background path
 exists, unless `allow_focus_change=True` (then ok-use puts the user's window back right after).
 
+Keep `allow_focus_change=False` for background-only work. Never retry an unsupported action by focusing
+the browser or sending foreground keys. Browser text setters wait for the value to change; selection
+uses the actual option/tab action rather than MSAA focus. Chromium combo-box selection uses exposed
+options or closed-list background typeahead and verifies the resulting value, without opening a popup.
+Editable autocomplete controls require selecting an actual option. Unsupported or ambiguous controls raise an error.
+If a provider unexpectedly activates its window, ok-use restores the previous window and reports the
+violation; it does not take focus from an unrelated app the user switched to.
+
 Each tool call is a model round trip that re-sends the whole conversation, so the number of calls is
 what a task costs. The `batch` tool runs a list of steps in one call: a form's fields plus Submit, a run
 of calculator buttons, several clicks from one screenshot. Steps are `{"tool": "<name>", ...arguments}`,

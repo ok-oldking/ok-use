@@ -187,12 +187,12 @@ def build_server(desktop=None):
     def element_action(element: str, action: str = 'invoke', value: str | None = None,
                        allow_focus_change: bool = False) -> dict:
         """Operate an element from find_elements without coordinates, the mouse or the keyboard, in the
-        background: the user's foreground window is never taken. action: invoke (press a button, link, menu
+        background by default. action: invoke (press a button, link, menu
         item; for check boxes it toggles), toggle, select, expand, collapse, set_value (text fields, or a
         combo box's item by its text; pass value), scroll_into_view, focus. Classic Win32 controls are driven with window messages and others
-        through MSAA. When an element has no background path the call fails and says so; then use
-        click/type_text with mode="background" at its rect, or pass allow_focus_change=True (UI Automation:
-        Windows brings the window forward for a moment and ok-use puts the user's window back)."""
+        through MSAA. Text and selection changes are verified. Unsupported controls fail; do not
+        automatically retry with focus or foreground keys. allow_focus_change=True explicitly permits
+        UI Automation to activate the target window temporarily; avoid it for background-only tasks."""
         return uia.act(element, action, value, allow_focus_change)
 
     @tool()

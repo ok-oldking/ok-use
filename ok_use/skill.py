@@ -49,7 +49,7 @@ as a dict (a tool error raises `ToolError`). The ones you need most:
 | `ok.list_windows(query="notepad")` | `{{"windows": [{{hwnd, title, process, class, ...}}]}}` |
 | `ok.inspect_window(window=...)` | `{{"kind": ..., "plan": [...]}}`: which approach fits this app |
 | `ok.find_elements(window=..., name=..., role="button\|edit\|...", interactive_only=True, include_offscreen=True)` | `{{"elements": ['e12 button "Save" @[x, y, w, h] value="..." on ...']}}` |
-| `ok.element_action(element="e12", action="invoke\|toggle\|select\|expand\|collapse\|set_value", value=...)` | the element's new state; runs in the background, never takes the user's foreground |
+| `ok.element_action(element="e12", action="invoke\|toggle\|select\|expand\|collapse\|set_value", value=...)` | the element's new state; background by default, unsupported controls raise an error |
 | `ok.element_text(window=...)` or `(element="e12")` | `{{"text": ...}}`: page text, a field's value, a dialog's labels |
 | `ok.screenshot(window=..., max_size=800, path="shot.png")` | info dict; the image is written to `path`: open it with your file-reading tool to look |
 | `ok.click(x=, y=, window=, mode="background"\|"foreground")`, `ok.type_text(text=, window=, mode=)`, `ok.key(keys="ctrl+s", window=)`, `ok.scroll(...)`, `ok.drag(...)` | coordinate input, in the frame of the latest screenshot of that window |
@@ -64,9 +64,10 @@ it misses later elements.
   `ok.element_action(element=<combobox>, action="select", value="Norway")`. Do not expand the list and
   hunt for the item.
 - **"would bring its window to the front":** some elements (UWP/WinUI apps such as Calculator, some list
-  items) have no background path, and `element_action` raises this `ToolError`. Pass
-  `allow_focus_change=True` on that call (the previous window is put back right after); wrap such calls so a
-  script retries with it instead of stopping.
+  items) have no background path, and `element_action` raises this `ToolError`. Do not automatically retry
+  with `allow_focus_change=True`, `action="focus"`, or foreground keyboard input. When the user requests
+  background operation, keep that constraint: try another background method or report the unsupported step.
+  Only use `allow_focus_change=True` when foreground operation is acceptable to the user.
 - **Checking a result:** read it as text (`find_elements` values, `element_text` of the field or window)
   rather than a screenshot.
 
@@ -74,8 +75,8 @@ it misses later elements.
 
 More than a few words (several lines, a path, a form value): set it in one step with
 `ok.element_action(element=..., action="set_value", value=...)` or `ok.set_text(text=..., window=...)` (the
-focused edit control), also when the task says "type". Both are instant, work in the background and cannot
-garble; check once with `element_text`. If neither reaches the field, or the text goes in at the cursor:
+focused edit control), also when the task says "type". The setter verifies the resulting value and raises
+if the provider ignores it; check the form before submitting. If neither reaches the field, or the text goes in at the cursor:
 `ok.clipboard_write(text=...)` then `ok.key(keys="ctrl+v", window=...)`. Keep `type_text` for short input and
 for apps that react to each keystroke.
 
@@ -136,8 +137,8 @@ print(info["image_size"])   # then open game.png to see it
 ## Rules
 
 - Do not type passwords or other secrets, and do not submit forms the user did not ask for.
-- If an action needs the window in front (element_action says so, or a game ignores background input),
-  prefer `mode="foreground"` only when the user is not actively typing; it moves their focus.
+- A background-only request forbids automatic foreground fallbacks. Unsupported controls must produce
+  a clear stop, not a focus/clipboard/foreground-key retry. Never focus a browser just to fill a field.
 - Other agents may use the same desktop: keep foreground actions short.
 '''
 

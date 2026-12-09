@@ -45,6 +45,7 @@ INTERACTIVE = {50000, 50002, 50003, 50004, 50005, 50007, 50011, 50013, 50015, 50
 P_RECT, P_CONTROLTYPE, P_NAME, P_ENABLED, P_AUTOMATIONID, P_OFFSCREEN = 30001, 30003, 30005, 30010, 30011, 30022
 P_FRAMEWORK, P_VALUE, P_VALUE_READONLY, P_EXPAND, P_SELECTED, P_TOGGLE = 30024, 30045, 30046, 30070, 30079, 30086
 P_RANGE_VALUE, P_NATIVE_HWND, P_HAS_INVOKE = 30047, 30020, 30031
+P_ARIA_PROPERTIES = 30102
 # Is<Pattern>Available: state properties return defaults (toggle "indeterminate") on elements without the pattern
 P_HAS_EXPAND, P_HAS_RANGE, P_HAS_SELITEM, P_HAS_TOGGLE, P_HAS_VALUE = 30028, 30033, 30036, 30041, 30043
 CACHED = (P_RECT, P_CONTROLTYPE, P_NAME, P_ENABLED, P_AUTOMATIONID, P_VALUE, P_RANGE_VALUE, P_EXPAND, P_SELECTED,
@@ -62,6 +63,10 @@ ACTIONS = ('invoke', 'toggle', 'select', 'expand', 'collapse', 'set_value', 'scr
 
 class UiaError(RuntimeError):
     pass
+
+
+class NoBackgroundPath(UiaError):
+    """A background path did not apply the action; with allow_focus_change the UI Automation fallback may."""
 
 
 class _Worker:
@@ -272,36 +277,46 @@ class Uia:
         if action == 'set_value' and value is None:
             raise ValueError('set_value needs `value`')
         el, hwnd = self._element(element)
+        if action == 'select' and value is not None and \
+                self._call(lambda mod, auto: el.CurrentControlType) != ROLES['combobox']:
+            raise UiaError('select(value=...) requires a combobox; select the option element directly')
         if action == 'invoke' and self._call(lambda mod, auto: self._select_only(el)):
             # Calculator's mode menu: "invoke" on these items reported success and changed nothing, and
             # agents spent several calls finding that "select" works.
             action = 'select'
         before = w.foreground_window()
-        used = None
-        if action != 'focus':
-            used = self._call(lambda mod, auto: self._background(mod, el, hwnd, action, value), ACTION_TIMEOUT)
-        if used is None:
-            if not allow_focus_change:
-                why = ('focus always brings the window to the front' if action == 'focus' else
-                       'no background path for this element (it is neither a classic Win32 control nor exposed '
-                       'through MSAA)')
-                typing = (' To type into a text field you do not need focus: element_action(set_value) replaces '
-                          'its text, and type_text(window=..., mode="background") types into the window\'s '
-                          'focused control, both without taking the foreground.' if action == 'focus' else '')
-                raise UiaError(f'{action} on {element} would bring its window to the front: {why}.{typing} Options: '
-                               'element_action(..., allow_focus_change=True) (the previous window is put back '
-                               'right after), or click/type_text with mode="background" at its rect.')
-            try:
+        used, restored = None, False
+        try:
+            if action != 'focus':
+                try:
+                    used = self._call(lambda mod, auto: self._background(mod, el, hwnd, action, value),
+                                      ACTION_TIMEOUT)
+                except NoBackgroundPath:
+                    if not allow_focus_change:
+                        raise
+                    used = None  # explicitly permitted: let UI Automation try
+            if used is None:
+                if not allow_focus_change:
+                    raise UiaError(f'{action} on {element} would bring its window to the front: '
+                                   'no verified background path. Use a different background action or stop; '
+                                   'do not automatically retry with allow_focus_change=True.')
+                if action == 'select' and value is not None:
+                    raise UiaError('this control has no background selection path for the requested value; '
+                                   'find the exact option and select that element instead')
                 used = self._call(lambda mod, auto: self._uia_pattern(mod, el, action, value), ACTION_TIMEOUT)
-            except Exception as e:
-                if 'ELEMENTNOTAVAILABLE' in str(e).upper() or '-2147220991' in str(e):
-                    raise UiaError(f'{element} is gone (the UI changed); call find_elements again') from e
-                raise
-            finally:
-                restored = self._restore(before, hwnd) if action != 'focus' else False
-        else:
-            restored = False
-        time.sleep(0.15)  # posted and MSAA actions are asynchronous: let the app update before reading back
+            time.sleep(0.15)  # posted and MSAA actions are asynchronous
+        except Exception as e:
+            if 'ELEMENTNOTAVAILABLE' in str(e).upper() or '-2147220991' in str(e):
+                raise UiaError(f'{element} is gone (the UI changed); call find_elements again') from e
+            raise
+        finally:
+            if action != 'focus':
+                restored = self._restore(before, hwnd)
+        if restored and not allow_focus_change:
+            raise UiaError(f'{action} on {element} may already have taken effect, but the accessibility provider '
+                           'unexpectedly activated its window (the previous window was restored). Check the '
+                           'element state before doing anything else; do not repeat the action or retry it '
+                           'in the foreground.')
         try:
             state = self._call(lambda mod, auto: self._line(element, el, hwnd, cached=False))
         except Exception:  # noqa: BLE001  (the element may be gone after a click that changed the UI)
@@ -353,6 +368,10 @@ class Uia:
 
     def _background(self, mod, el, top: int, action: str, value):
         """Try the paths that never activate the window; return how it was done, or None."""
+        if el.GetCurrentPropertyValue(P_ENABLED) is False:
+            raise UiaError('this element is disabled')
+        if action == 'set_value' and el.GetCurrentPropertyValue(P_VALUE_READONLY) is True:
+            raise UiaError('this field is read-only')
         own = self._value(el.CurrentNativeWindowHandle) or 0
         if own:
             cls = self._base_class(w.class_name(own))
@@ -369,11 +388,13 @@ class Uia:
                     if not edit:  # a drop-down list: only its items can be chosen
                         raise
                     w.set_edit_text(edit, str(value))  # an editable combo takes any text, as typed
+                    self._wait_value(lambda: w.control_text(edit, self._readback_limit(value)), str(value))
                     return 'WM_SETTEXT + CBN_EDITCHANGE'
             if action == 'set_value':
                 target = own if cls in self._EDIT_CLASSES else self._only_edit_child(own)
                 if target:  # a spin box (WinForms NumericUpDown) is a container around one edit box
                     w.set_edit_text(target, str(value))
+                    self._wait_value(lambda: w.control_text(target, self._readback_limit(value)), str(value))
                     return 'WM_SETTEXT'
         if action not in ('invoke', 'toggle', 'select', 'expand', 'collapse', 'set_value'):
             return None
@@ -381,14 +402,139 @@ class Uia:
         if not found:
             return None
         acc, child = found
+        if el.CurrentFrameworkId == 'Chrome' and el.CurrentControlType == ROLES['combobox'] and \
+                action in ('invoke', 'expand') and el.GetCurrentPropertyValue(P_EXPAND) != 1:
+            # The native select popup can activate an otherwise covered browser. select(value=...)
+            # has a closed-list path; opening a popup belongs in the explicit foreground fallback.
+            return None
         if action == 'set_value':
-            acc._IAccessible__com__set_accValue(child, str(value))
+            # The raw __com__ setter returns an HRESULT without raising on failure. Use the checked
+            # indexed property and wait for Chromium's asynchronous renderer update before claiming success.
+            acc.accValue[child] = str(value)
+            self._wait_value(lambda: acc.accValue(child), str(value))
             return 'MSAA put_accValue'
         if action == 'select':
-            acc.accSelect(0x2 | 0x1, child)  # SELFLAG_TAKESELECTION | TAKEFOCUS (focus inside the page)
-            return 'MSAA accSelect'
+            if value is not None:
+                if el.CurrentControlType != ROLES['combobox']:
+                    raise UiaError('select(value=...) requires a combobox; select the option element directly')
+                return self._msaa_combo(el, acc, child, str(value), top)
+            if el.GetCurrentPropertyValue(P_HAS_SELITEM) and el.GetCurrentPropertyValue(P_SELECTED):
+                return 'already selected'
+            if not el.GetCurrentPropertyValue(P_HAS_SELITEM):
+                raise NoBackgroundPath('this element exposes no selection state; cannot verify selection')
+            if el.CurrentFrameworkId == 'Chrome':
+                # Chromium accSelect(TAKESELECTION | TAKEFOCUS) only focuses the item. Its default
+                # action actually selects tabs/options, without UIA's automatic window activation.
+                acc.accDoDefaultAction(child)
+                how = 'MSAA accDoDefaultAction'
+            else:
+                acc.accSelect(0x2, child)  # TAKESELECTION only; never request global focus
+                how = 'MSAA accSelect'
+            self._wait_value(lambda: bool(el.GetCurrentPropertyValue(P_SELECTED)), True)
+            return how
+        if action in ('expand', 'collapse'):
+            expected = 1 if action == 'expand' else 0
+            if not el.GetCurrentPropertyValue(P_HAS_EXPAND):
+                return None
+            if el.GetCurrentPropertyValue(P_EXPAND) == expected:
+                return 'already ' + action + 'd'
+            acc.accDoDefaultAction(child)
+            self._wait_value(lambda: el.GetCurrentPropertyValue(P_EXPAND), expected)
+            return 'MSAA accDoDefaultAction'
         acc.accDoDefaultAction(child)
         return 'MSAA accDoDefaultAction'
+
+    @staticmethod
+    def _readback_limit(value) -> int:
+        """Rich edits return each LF as CRLF, so a read capped at the sent length cuts the text short."""
+        return 2 * len(str(value)) + 16
+
+    @staticmethod
+    def _wait_value(read, expected, timeout: float = 0.8,
+                    error: str = 'the accessibility action did not apply the requested value/state; '
+                                 'no foreground typing was attempted'):
+        """Accessibility actions can return S_OK before applying the change, or do nothing at all."""
+        def normalized(value):
+            return value.replace('\r\n', '\n') if isinstance(value, str) else value
+        deadline = time.monotonic() + timeout
+        while True:
+            if normalized(read()) == normalized(expected):
+                return
+            if time.monotonic() >= deadline:
+                raise NoBackgroundPath(error)
+            time.sleep(0.04)
+
+    @staticmethod
+    def _msaa_children(root):
+        """Bounded descendants, including Chromium's native select popup outside the combo's rectangle."""
+        import ctypes
+        import comtypes.client
+        from comtypes.automation import VARIANT
+        iface = comtypes.client.GetModule('oleacc.dll').IAccessible
+        pending, seen = [(root, 0)], 0
+        while pending and seen < 256:
+            node, depth = pending.pop(0)
+            n = min(int(node.accChildCount), 512)
+            if not n:
+                continue
+            arr, got = (VARIANT * n)(), ctypes.c_long()
+            ctypes.oledll.oleacc.AccessibleChildren(node, 0, n, arr, ctypes.byref(got))
+            for i in range(got.value):
+                obj = arr[i].value
+                if obj is None:
+                    continue
+                acc, child = (node, obj) if isinstance(obj, int) else (obj.QueryInterface(iface), 0)
+                seen += 1
+                yield acc, child
+                if child == 0 and depth < 8:
+                    pending.append((acc, depth + 1))
+
+    @staticmethod
+    def _has_focus(el, acc, child) -> bool:
+        try:
+            if el.CurrentHasKeyboardFocus:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            return bool(int(acc.accState(child)) & 0x4)  # STATE_SYSTEM_FOCUSED
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _msaa_combo(self, el, acc, child, text, top):
+        if acc.accValue(child) == text:
+            return 'already selected'
+        if el.CurrentFrameworkId != 'Chrome':
+            raise NoBackgroundPath('this combo box has no verified background selection path')
+        options = [(a, c) for a, c in self._msaa_children(acc) if a.accRole(c) in (12, 34)]
+        matches = [(a, c) for a, c in options if a.accName(c) == text]
+        if len(matches) > 1 or (options and not matches):
+            raise UiaError(f'expected one option {text!r} inside this combo box, found {len(matches)}; '
+                           'find the exact option explicitly instead')
+        if matches:
+            item, cid = matches[0]
+            item.accDoDefaultAction(cid)
+            how = 'MSAA combo option'
+        else:
+            # Opening Chromium's native popup can activate the OS window. Use its closed-list
+            # typeahead instead. Editable ARIA autocomplete fields need an actual option action:
+            # their search text alone would falsely look like a selected value.
+            aria = str(self._value(el.GetCurrentPropertyValue(P_ARIA_PROPERTIES)) or '').lower()
+            if any('autocomplete=' + kind in aria for kind in ('list', 'both', 'inline')) or \
+                    any(a.accRole(c) == 42 for a, c in self._msaa_children(acc)):
+                raise UiaError('select the exact autocomplete option; typing search text is not a selection')
+            before = w.foreground_window()
+            acc.accSelect(0x1, child)  # local DOM focus, not UIA SetFocus
+            if w.foreground_window() == top and before != top:
+                raise UiaError('this provider activated its window while focusing the combo box')
+            # Background typing goes to whatever has focus in the page: never type unless it is this combo.
+            self._wait_value(lambda: self._has_focus(el, acc, child), True,
+                             error='could not focus the combo box in the background; nothing was typed')
+            time.sleep(1.1)  # let a previous native typeahead session expire
+            self.desk.type_text(text, window=top, mode='background')
+            how = 'MSAA combo typeahead'
+        self._wait_value(lambda: acc.accValue(child), text)
+        return how
 
     @staticmethod
     def _combo_select(combo: int, text: str, prefix: bool = True) -> str:
@@ -539,9 +685,11 @@ class Uia:
             return False
         time.sleep(0.15)
         now = w.foreground_window()
-        if now == before:
+        # The user may have switched to another app while the provider was running. Only undo
+        # activation of our target (or its owned dialog), never steal focus from that third app.
+        if now != target and (w.user32.GetAncestor(now, 3) or now) != target:  # GA_ROOTOWNER
             return False
-        return w.focus_window(before)
+        return w.focus_window(before) if w.is_window(before) else False
 
     # -- read ---------------------------------------------------------------------------
     def text(self, element: str | None = None, window=None, max_chars: int = 4000) -> dict:
