@@ -288,13 +288,23 @@ class Uia:
         used, restored = None, False
         try:
             if action != 'focus':
+                # When this process owns the foreground (a script whose own window is in front, or the
+                # caller's foreground rights), Windows lets the provider take the foreground: Chromium
+                # activated its window when an element in a never-focused page took focus. Lock it for
+                # the duration; the call fails harmlessly when this process has no such rights.
+                locked = bool(w.user32.LockSetForegroundWindow(1))  # LSFW_LOCK
                 try:
                     used = self._call(lambda mod, auto: self._background(mod, el, hwnd, action, value),
                                       ACTION_TIMEOUT)
+                    if used:
+                        time.sleep(0.15)  # posted and MSAA actions are asynchronous: keep the lock meanwhile
                 except NoBackgroundPath:
                     if not allow_focus_change:
                         raise
                     used = None  # explicitly permitted: let UI Automation try
+                finally:
+                    if locked:
+                        w.user32.LockSetForegroundWindow(2)  # LSFW_UNLOCK
             if used is None:
                 if not allow_focus_change:
                     raise UiaError(f'{action} on {element} would bring its window to the front: '
@@ -304,7 +314,7 @@ class Uia:
                     raise UiaError('this control has no background selection path for the requested value; '
                                    'find the exact option and select that element instead')
                 used = self._call(lambda mod, auto: self._uia_pattern(mod, el, action, value), ACTION_TIMEOUT)
-            time.sleep(0.15)  # posted and MSAA actions are asynchronous
+                time.sleep(0.15)
         except Exception as e:
             if 'ELEMENTNOTAVAILABLE' in str(e).upper() or '-2147220991' in str(e):
                 raise UiaError(f'{element} is gone (the UI changed); call find_elements again') from e
@@ -396,6 +406,12 @@ class Uia:
                     w.set_edit_text(target, str(value))
                     self._wait_value(lambda: w.control_text(target, self._readback_limit(value)), str(value))
                     return 'WM_SETTEXT'
+        if action == 'select' and value is None and not own:
+            listbox = self._listbox_under(el, top)
+            if listbox:
+                how = self._listbox_select(listbox, self._value(el.CurrentName) or '')
+                if how:
+                    return how
         if action not in ('invoke', 'toggle', 'select', 'expand', 'collapse', 'set_value'):
             return None
         found = self._msaa_object(el, top)
@@ -502,10 +518,12 @@ class Uia:
             return False
 
     def _msaa_combo(self, el, acc, child, text, top):
+        if el.CurrentFrameworkId != 'Chrome':
+            # WPF and others: closed items are not in the tree and their MSAA combo has no value
+            # (accValue raised "Member not found").
+            raise NoBackgroundPath('this combo box has no verified background selection path')
         if acc.accValue(child) == text:
             return 'already selected'
-        if el.CurrentFrameworkId != 'Chrome':
-            raise NoBackgroundPath('this combo box has no verified background selection path')
         options = [(a, c) for a, c in self._msaa_children(acc) if a.accRole(c) in (12, 34)]
         matches = [(a, c) for a, c in options if a.accName(c) == text]
         if len(matches) > 1 or (options and not matches):
@@ -535,6 +553,51 @@ class Uia:
             how = 'MSAA combo typeahead'
         self._wait_value(lambda: acc.accValue(child), text)
         return how
+
+    def _listbox_under(self, el, top: int) -> int:
+        """The classic list box (Win32, WinForms ListBox) a list item belongs to: its items have no window and
+        no background MSAA path, but the list box takes selection messages."""
+        if el.CurrentControlType != ROLES['listitem']:
+            return 0
+        rect = el.CurrentBoundingRectangle
+        if rect.right <= rect.left or rect.bottom <= rect.top:
+            return 0
+        cx, cy = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+        # Match window rectangles (the same physical screen pixels as UIA's) rather than hit-testing client
+        # points, which need DPI conversion for DPI-unaware apps such as WinForms.
+        for hwnd in w.enum_children(top):
+            if self._base_class(w.class_name(hwnd)) == 'listbox' and w.user32.IsWindowVisible(hwnd):
+                x, y, cw, ch = w.window_rect(hwnd)
+                if x <= cx < x + cw and y <= cy < y + ch:
+                    return hwnd
+        return 0
+
+    @staticmethod
+    def _listbox_select(listbox: int, text: str) -> str | None:
+        """Select a list box item by its exact text with LB_SETCURSEL/LB_SETSEL and send the LBN_SELCHANGE a
+        click sends (only list boxes with LBS_NOTIFY send it). None when the text is not an item (owner-drawn
+        lists without strings)."""
+        import ctypes
+        buf = ctypes.create_unicode_buffer(text)
+        err = ctypes.c_size_t(-1).value  # LB_ERR as an unsigned LRESULT
+        idx = w.send(listbox, 0x01A2, err, ctypes.addressof(buf))  # LB_FINDSTRINGEXACT from the start
+        if idx == err:
+            return None
+        style = w.user32.GetWindowLongW(listbox, -16)  # GWL_STYLE
+        if w.send(listbox, 0x0187, idx):  # LB_GETSEL
+            return 'already selected'
+        if style & (0x0008 | 0x0800):  # LBS_MULTIPLESEL | LBS_EXTENDEDSEL
+            w.send(listbox, 0x0185, 1, idx)  # LB_SETSEL
+        else:
+            w.send(listbox, 0x0186, idx)  # LB_SETCURSEL
+        if style & 0x0001:  # LBS_NOTIFY
+            parent = w.user32.GetParent(listbox)
+            if parent:
+                cid = w.user32.GetDlgCtrlID(listbox) & 0xFFFF
+                w.send(parent, 0x0111, (1 << 16) | cid, listbox)  # WM_COMMAND, LBN_SELCHANGE
+        if not w.send(listbox, 0x0187, idx):
+            raise NoBackgroundPath('the list box did not select the item')
+        return 'LB_SETCURSEL'
 
     @staticmethod
     def _combo_select(combo: int, text: str, prefix: bool = True) -> str:
@@ -582,7 +645,9 @@ class Uia:
         def close(loc):
             return all(abs(a - b) <= 2 for a, b in zip(loc, target))
 
-        for h in hwnds:
+        # First descend only toward the element; then, for elements outside their containers' boxes
+        # (position: fixed headers, such as Baidu's search box once a query is typed), search everything.
+        for prune, h in [(True, h) for h in hwnds] + [(False, h) for h in hwnds]:
             root = ctypes.POINTER(IAcc)()
             try:
                 ctypes.oledll.oleacc.AccessibleObjectFromWindow(h, 0xFFFFFFFC, ctypes.byref(IAcc._iid_),
@@ -628,7 +693,7 @@ class Uia:
                         if not name or aname == name:
                             return obj, cid
                     contains = loc and loc[0] <= cx < loc[0] + loc[2] and loc[1] <= cy < loc[1] + loc[3]
-                    if cid == 0 and (contains or not loc or not loc[2]):  # only descend toward the element
+                    if cid == 0 and (contains or not loc or not loc[2] or not prune):
                         queue.append(obj)
         return None
 
@@ -681,13 +746,18 @@ class Uia:
     @staticmethod
     def _restore(before: int, target: int) -> bool:
         """Windows brings the target forward during UIA actions: give the foreground back."""
-        if not before or before == target:
+        def root_owner(hwnd):
+            return w.user32.GetAncestor(hwnd, 3) or hwnd  # GA_ROOTOWNER
+
+        # The target, or a popup it owns (Edge opens one when its window is created), was already in
+        # front: the action took nothing from the user.
+        if not before or before == target or root_owner(before) == target:
             return False
         time.sleep(0.15)
         now = w.foreground_window()
-        # The user may have switched to another app while the provider was running. Only undo
+        # Nothing changed; or the user switched to another app while the provider was running. Only undo
         # activation of our target (or its owned dialog), never steal focus from that third app.
-        if now != target and (w.user32.GetAncestor(now, 3) or now) != target:  # GA_ROOTOWNER
+        if now == before or (now != target and root_owner(now) != target):
             return False
         return w.focus_window(before) if w.is_window(before) else False
 

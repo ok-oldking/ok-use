@@ -148,6 +148,16 @@ The HTTP token is generated once and kept in `%APPDATA%\ok-use\settings.json` (o
 set `OKUSE_TOKEN`). A running HTTP server writes its URL and token to `%APPDATA%\ok-use\server.json`.
 The server started by the task logs to `%APPDATA%\ok-use\server.log`.
 
+Tests: `python -m unittest tests.test_background` runs without a desktop. `tests/background_matrix.py` is the
+opt-in check that background operation never brings a window to the front: it keeps a window of its own in
+front and drives WinForms, WPF, Win32, Notepad, Calculator, Explorer, Chrome and Edge (throwaway profiles;
+a local page plus Wikipedia, Bing, Baidu and an httpbin form, filled in but never submitted), and reads the
+user's own browser. It also checks WeChat (search box and tabs only) and QQ (screenshots and tab clicks) if
+they are running. It never touches a chat input or sends anything. It fails a step if any window of the target
+was in front at any moment. Run it while you are not using the computer: it takes the foreground for its own
+window. Pass `--list`, `--only a,b`, `--skip-web`, `--skip-im`, or `--sentinel external` to put that window in
+another process instead of ok-use's own.
+
 ## Choosing a method
 
 The server's instructions tell the agent to call `inspect_window` once per new app. It reports what kind of

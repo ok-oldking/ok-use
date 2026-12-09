@@ -188,6 +188,63 @@ class BackgroundActions(unittest.TestCase):
     def test_newline_normalization_does_not_reject_multiline_text(self):
         self.uia._wait_value(lambda: 'first\r\nsecond', 'first\nsecond')
 
+    def test_restore_ignores_a_popup_the_target_already_had_in_front(self):
+        # Edge opens an owned popup that takes the foreground when its window is created.
+        with patch('ok_use.uia.w.user32.GetAncestor', return_value=7), \
+                patch('ok_use.uia.w.foreground_window', return_value=7), \
+                patch('ok_use.uia.w.focus_window') as focus, patch('ok_use.uia.time.sleep'):
+            self.assertFalse(self.uia._restore(5, 7))
+            focus.assert_not_called()
+
+    def test_restore_reports_nothing_when_the_foreground_did_not_change(self):
+        with patch('ok_use.uia.w.user32.GetAncestor', side_effect=lambda h, f: h), \
+                patch('ok_use.uia.w.foreground_window', return_value=3), \
+                patch('ok_use.uia.w.focus_window') as focus, patch('ok_use.uia.time.sleep'):
+            self.assertFalse(self.uia._restore(3, 7))
+            focus.assert_not_called()
+
+    def test_background_action_locks_the_foreground_and_unlocks_on_error(self):
+        self.uia._element = Mock(return_value=(self.el, 7))
+        self.uia._call = lambda fn, *args: fn(None, None)
+        self.uia._background = Mock(side_effect=OSError('provider failure'))
+        with patch('ok_use.uia.w.user32.LockSetForegroundWindow', return_value=1) as lock, \
+                patch('ok_use.uia.w.foreground_window', return_value=3), patch.object(self.uia, '_restore'):
+            with self.assertRaises(OSError):
+                self.uia.act('e1', 'set_value', 'Ada')
+        self.assertEqual([c.args[0] for c in lock.call_args_list], [1, 2])
+
+    def test_listbox_selects_by_exact_text_and_notifies_the_owner(self):
+        sent = []
+        sel = {}
+
+        def send(hwnd, msg, wparam=0, lparam=0):
+            sent.append((hwnd, msg, wparam))
+            if msg == 0x01A2:
+                return 1  # LB_FINDSTRINGEXACT: Banana is item 1
+            if msg == 0x0186:
+                sel[wparam] = True
+            if msg == 0x0187:
+                return int(sel.get(wparam, False))
+            return 0
+        with patch('ok_use.uia.w.send', side_effect=send), \
+                patch('ok_use.uia.w.user32.GetWindowLongW', return_value=0x0001), \
+                patch('ok_use.uia.w.user32.GetParent', return_value=9), \
+                patch('ok_use.uia.w.user32.GetDlgCtrlID', return_value=4):
+            self.assertEqual(Uia._listbox_select(5, 'Banana'), 'LB_SETCURSEL')
+        self.assertIn((5, 0x0186, 1), sent)
+        self.assertIn((9, 0x0111, (1 << 16) | 4), sent)  # WM_COMMAND, LBN_SELCHANGE
+
+    def test_listbox_without_the_item_has_no_message_path(self):
+        err = 2 ** 64 - 1
+        with patch('ok_use.uia.w.send', return_value=err):
+            self.assertIsNone(Uia._listbox_select(5, 'Durian'))
+
+    def test_non_chromium_combo_is_unverified_not_a_com_error(self):
+        self.el.CurrentFrameworkId = 'WPF'
+        self.acc.accValue.side_effect = OSError('Member not found')
+        with self.assertRaises(NoBackgroundPath):
+            self.uia._msaa_combo(self.el, self.acc, 0, 'Norway', 7)
+
 
 if __name__ == '__main__':
     unittest.main()
