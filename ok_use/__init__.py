@@ -1,2 +1,2 @@
 """ok-use: computer-use style MCP server for the Windows desktop (see server.py)."""
-__version__ = '1.3.1'
+__version__ = '1.3.2'
