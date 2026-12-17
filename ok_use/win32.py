@@ -379,6 +379,15 @@ def enum_children(hwnd) -> list[int]:
 
 GW_OWNER = 4
 POPUP_NOISE = {'tooltips_class32', 'ime', 'msctfime ui', 'sysshadow', 'comboboxlistshadow'}
+WS_EX_TRANSPARENT = 0x20
+
+
+def _popup_noise(h) -> bool:
+    """Windows that are never a popup to act on: tooltips, IME and shadow windows, and click-through
+    windows (WS_EX_TRANSPARENT) such as Chromium's link status bubble, which shows whenever the cursor
+    rests on a link and takes no input."""
+    return (class_name(h).lower() in POPUP_NOISE
+            or bool(user32.GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TRANSPARENT))
 
 
 def owned_popups(hwnd, min_size: int = 5) -> list[int]:
@@ -389,7 +398,7 @@ def owned_popups(hwnd, min_size: int = 5) -> list[int]:
     hwnd = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
     out = []
     for h in enum_windows():
-        if h == hwnd or class_name(h).lower() in POPUP_NOISE:
+        if h == hwnd or _popup_noise(h):
             continue
         o, depth = user32.GetWindow(h, GW_OWNER), 0
         while o and o != hwnd and depth < 8:
@@ -409,7 +418,7 @@ def open_popups(hwnd) -> set[int]:
     tid = window_pid(root)[1]
     out = set(owned_popups(root, 0))
     for h in enum_windows():
-        if h != root and window_pid(h)[1] == tid and class_name(h).lower() not in POPUP_NOISE:
+        if h != root and window_pid(h)[1] == tid and not _popup_noise(h):
             out.add(h)
     return out
 

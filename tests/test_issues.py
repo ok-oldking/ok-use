@@ -388,5 +388,23 @@ class ForegroundGiveBackTest(unittest.TestCase):
         self.assertTrue(out['focus_restored'])
 
 
+class ClickThroughPopups(unittest.TestCase):
+    """Chromium shows a click-through status bubble whenever the cursor rests on a link once the window
+    is active. It is not a popup the action opened, so foreground input must still give focus back."""
+
+    def test_status_bubble_is_not_a_popup_but_a_drop_down_is(self):
+        root, bubble, dropdown = 10, 20, 30
+        ex = {bubble: 0x82000A0, dropdown: 0x8200000}  # ex-styles measured on Edge
+        with patch.object(win32.user32, 'GetAncestor', side_effect=lambda h, flag: h), \
+                patch.object(win32, 'enum_windows', return_value=[bubble, dropdown, root]), \
+                patch.object(win32, 'class_name', return_value='Chrome_WidgetWin_1'), \
+                patch.object(win32.user32, 'GetWindowLongPtrW', side_effect=lambda h, i: ex.get(h, 0)), \
+                patch.object(win32.user32, 'GetWindow', side_effect=lambda h, i: root if h != root else 0), \
+                patch.object(win32, 'window_rect', return_value=(0, 0, 500, 40)), \
+                patch.object(win32, 'window_pid', return_value=(1, 2)):
+            self.assertEqual(win32.owned_popups(root), [dropdown])
+            self.assertEqual(win32.open_popups(root), {dropdown})
+
+
 if __name__ == '__main__':
     unittest.main()
