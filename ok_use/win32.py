@@ -330,6 +330,11 @@ def client_rect(hwnd) -> tuple[int, int, int, int]:
 
 
 _sig(user32.MonitorFromWindow, HANDLE, HWND, DWORD)
+try:
+    _get_dpi_for_monitor = _sig(ctypes.windll.shcore.GetDpiForMonitor, LONG, HANDLE, ctypes.c_int,
+                                ctypes.POINTER(UINT), ctypes.POINTER(UINT))
+except (AttributeError, OSError):
+    _get_dpi_for_monitor = None
 
 
 def window_dpi_factor(hwnd) -> float:
@@ -339,7 +344,9 @@ def window_dpi_factor(hwnd) -> float:
         win_dpi = user32.GetDpiForWindow(hwnd)
         mon = user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
         dx, dy = UINT(), UINT()
-        if not win_dpi or ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(dx), ctypes.byref(dy)) != 0:
+        if not win_dpi or _get_dpi_for_monitor is None:
+            return 1.0
+        if _get_dpi_for_monitor(mon, 0, ctypes.byref(dx), ctypes.byref(dy)) != 0:
             return 1.0
         return win_dpi / dx.value if dx.value else 1.0
     except (AttributeError, OSError):
