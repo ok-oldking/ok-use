@@ -14,7 +14,7 @@ commands.
   ok-use --http           HTTP on 127.0.0.1:8791 with a bearer token
   ok-use --elevate        HTTP, relaunched as administrator (UAC prompt)
   ok-use config           print an .mcp.json snippet
-  ok-use browser ...      Playwright browser sessions: start | stop | status | env | install | delete
+  ok-use browser ...      Playwright browsers: user | enable | start | stop | status | env | install | delete
 """
 from __future__ import annotations
 
@@ -44,13 +44,12 @@ it works on covered windows, and actions need no coordinates. Take a screenshot 
 an element is missing or an action fails.
 2. Games and custom-drawn apps (no tree): screenshot -> click/key/type_text/drag/scroll -> screenshot. Use a \
 small max_size and zoom for detail to save tokens. Games often need mode="foreground".
-3. Web pages:
- - In the user's own browser (their open tabs, logins): use that window with element_text (page text), \
-find_elements and element_action, or screenshot + click/type_text with mode="foreground". Do not attach \
-Playwright to it: that needs the browser restarted with remote debugging and the user approving it every time.
- - Any other web task: Playwright scripts against ok-use's own persistent browser (call playwright_env once): \
-no prompts, full DOM control. Use the window tools only for what Playwright cannot reach (permission prompts, \
-native file dialogs).
+3. Web pages: Playwright scripts are the default (call playwright_env once). `ok_use.browser.session()` attaches \
+to the user's own running Edge/Chrome (their tabs and logins) over its remote-debugging connection without \
+restarting it; ok-use presses Allow on the browser's debugging prompt itself. Work in new tabs, close them when \
+done, and never call browser.close(). session(own=True) is ok-use's own separate browser, for work that must not \
+touch the user's profile. session() also starts the browser and turns its remote debugging on when needed. Use \
+the window tools for what Playwright cannot reach (permission prompts, native file dialogs).
 
 BATCH. Every tool call is a model round trip that re-reads the whole conversation, so the number of calls is \
 what a task costs. Put every sequence you can predict into ONE batch call: all of a form's fields plus Submit, a \
@@ -405,10 +404,11 @@ def build_server(desktop=None):
 
     @tool()
     def playwright_env() -> dict:
-        """Playwright scripts against ok-use's own persistent browser (the way for web tasks that do not need
-        the user's own tabs or logins): the Python interpreter, installed browsers, running sessions and an
-        example. Do not use it to attach to the user's own browser (restart + approval each time): work on that
-        window with element_text / find_elements / element_action instead."""
+        """Playwright scripts, the default way to operate a browser: the Python interpreter, the user's
+        browsers and whether remote debugging is on in them, ok-use's own browser sessions, and an example.
+        session() attaches to the user's own Edge/Chrome (turning remote debugging on in it when off) and
+        approves its debugging prompt automatically;
+        session(own=True) uses ok-use's own persistent browser."""
         from . import browser
         return browser.playwright_env()
 

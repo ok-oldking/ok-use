@@ -51,15 +51,14 @@ PLAN = {
         'for longer presses (movement).',
     ],
     'user_browser': [
-        "This is the user's own browser (their tabs and logins). Do not restart it or ask for a remote-debugging "
-        'connection: attaching Playwright needs the browser restarted with a debugging port and the user '
-        'approving it each time.',
-        'Read the page with element_text(window=...) (the page text, in the background) or find_elements '
-        '(links, buttons, fields with their rects).',
-        'Act with element_action (invoke links/buttons, set_value on fields) or screenshot + click/type_text. '
-        'Background posted input often fails in Chromium pages; use mode="foreground" for clicks and typing.',
-        "For web work that does not need the user's tabs or logins, use ok-use's own Playwright browser "
-        'instead (playwright_env): no prompts, full DOM control.',
+        "This is the user's own browser (their tabs and logins). Drive it with a Playwright script: "
+        '`with ok_use.browser.session() as s:` attaches without a restart and ok-use approves the browser\'s '
+        'remote-debugging prompt itself (playwright_env shows the interpreter and an example). Work in new tabs '
+        "(s.page), pick the user's tabs with s.find_page(text), close what you opened, never browser.close().",
+        'session() turns remote debugging on in the browser itself when it is off. If Playwright cannot be '
+        'used: element_text(window=...) reads the page, find_elements + element_action act on links, buttons '
+        'and fields; Chromium pages often ignore background posted input, so use mode="foreground".',
+        "Use the window tools for what Playwright cannot reach: the browser's own prompts and native dialogs.",
     ],
     'session_browser': [
         "ok-use's own Playwright browser session: drive it with Playwright scripts (playwright_env), not with "

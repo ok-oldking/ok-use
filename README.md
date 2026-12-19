@@ -47,8 +47,9 @@ ok-use replaces the agent's built-in computer use from then on.
   permission tiers. It uses screenshots and clicks where there's no tree.
 - **Fewer round trips.** `batch` runs a sequence of actions in one call, and a skill teaches agents to
   script longer sequences in Python.
-- **Web automation built in.** ok-use comes with Playwright and keeps a browser session that persists
-  between scripts.
+- **Web automation built in.** ok-use comes with Playwright and attaches it to the user's own Edge or
+  Chrome without a restart, turning on its remote debugging and pressing Allow on its prompt itself. It also keeps its own
+  browser session that persists between scripts.
 
 ## Install (instructions for coding agents)
 
@@ -194,7 +195,7 @@ app the window is and the tools to use for it:
 | `chromium_app` | Electron and other Chromium-based apps | the accessibility tools first; `mode="foreground"` for coordinate clicks and typing |
 | `sparse_tree` | apps exposing only a few elements | try `find_elements` once, otherwise screenshots |
 | `game` / `no_tree` | games, GPU-rendered or custom-drawn apps, Qt 5 without accessibility | screenshot → click/key/type_text/drag → screenshot; `mode="foreground"` when posted input is ignored |
-| `user_browser` | the user's own Edge/Chrome/Firefox with their tabs and logins | `element_text` (page text), `find_elements`, `element_action`, or screenshot + foreground clicks. Never attach Playwright to it |
+| `user_browser` | the user's own Edge/Chrome/Firefox with their tabs and logins | Playwright scripts with `session()` (attaches, approves the debugging prompt); without remote debugging: `element_text`, `find_elements`, `element_action` |
 | `session_browser` | ok-use's own Playwright browser | Playwright scripts (`playwright_env`) |
 | `elevated` | an admin app while the server isn't elevated | run `ok-use setup` |
 
@@ -226,10 +227,8 @@ what a task costs. The `batch` tool runs a list of steps in one call: a form's f
 of calculator buttons, several clicks from one screenshot. Steps are `{"tool": "<name>", ...arguments}`,
 and screenshots taken in a batch come back at the end.
 
-Web tasks that don't need the user's own browser go to ok-use's Playwright browser (see
-[Browser automation](#browser-automation-playwright)). Attaching Playwright to the user's running browser
-is the last resort: it needs the browser restarted with a remote-debugging port, and the user has to
-approve the connection each time.
+Web tasks go to Playwright scripts (see [Browser automation](#browser-automation-playwright)): by default
+attached to the user's own browser, with ok-use turning its remote debugging on and answering its prompt.
 
 ## Scripts and the agent skill
 
@@ -327,26 +326,56 @@ only when the agent runs where a harmful command costs little (a VM, a sandbox, 
 
 ## Browser automation (Playwright)
 
-For web tasks that don't need the user's own browser, the preferred way is a **Playwright for Python
-script** that the agent writes and runs itself with ok-use's Python, not the screen tools and not a
-browser MCP. (For the user's own browser, see [Choosing a method](#choosing-a-method).) Playwright is installed with
-ok-use. Scripts don't launch a fresh browser each time: they connect over CDP to a **persistent browser
-session** that stays open between scripts, so tabs, page state, cookies and logins carry over.
+The default way to operate a browser is a **Playwright for Python script** that the agent writes and runs
+itself with ok-use's Python, not the screen tools and not a browser MCP. Playwright is installed with ok-use.
+
+### The user's own browser (default)
+
+`session()` attaches to the user's running Edge or Chrome, with their tabs, logins and cookies, without
+restarting it:
 
 ```python
 from ok_use.browser import session
 
-with session() as s:                  # reuses the running "default" browser, or starts it
-    page = s.page                     # an open tab; s.find_page("github") / s.new_page(url) for others
+with session() as s:                  # the user's own browser; ok-use presses Allow on its prompt
+    page = s.page                     # a new tab; s.find_page("github") picks one of the user's tabs
     page.goto("https://example.com")
     print(page.title())
-# leaving the block only disconnects; the browser keeps running for the next script
+    page.close()                      # close what you opened; never s.browser.close()
 ```
+
+How it works:
+
+- **Remote debugging for this browser instance** (Chrome 144+, current Edge) is a check box at
+  `edge://inspect/#remote-debugging` or `chrome://inspect/#remote-debugging`. When it is off, `session()`
+  (or `ok-use browser enable`) turns it on: browsers don't open internal pages from the command line, so
+  ok-use opens a new window, enters the URL in its address bar, ticks the page's only check box with UI
+  Automation and closes the window again. The setting is kept in the profile, across restarts. The
+  browser then serves CDP on 127.0.0.1 and writes the endpoint to `DevToolsActivePort` in its profile
+  folder, where ok-use finds it.
+- **The approval prompt:** for every new debugging connection the browser shows "Allow remote
+  debugging?". While `session()` connects, ok-use watches for that dialog among the browser's newly
+  opened windows and presses its **Allow** button with UI Automation. Edge takes the press in the
+  background; Chrome ignores it there, so ok-use then presses it again with focus on the dialog for a moment.
+  A button whose whole name is Allow or one of its translations is pressed (tested in 15 Chrome UI languages); for an
+  unlisted language, the middle button of a three-button question dialog (the prompt's layout in every
+  language). Pass `approve=False` to leave it to the user, `enable=False` to fail instead of enabling.
+- `channel="msedge"` or `"chrome"` picks the browser; `auto` takes the first with remote debugging on, else
+  the running one. A browser that isn't running is started normally. `user_data_dir=` (with `exe=`) picks
+  another profile folder.
+
+### ok-use's own browser
+
+`session(own=True)` (or `session(name="work")`) connects to a **persistent browser session** with its own
+profile instead: no prompts, headless possible, and the user's profile is never touched. It stays open
+between scripts, so tabs, page state, cookies and logins carry over.
 
 ```powershell
 .\.venv\Scripts\python.exe script.py
+.\.venv\Scripts\python.exe -m ok_use browser user            # the user's browsers and their remote-debugging state
+.\.venv\Scripts\python.exe -m ok_use browser enable [--channel msedge|chrome]   # turn it on (one time)
 .\.venv\Scripts\python.exe -m ok_use browser start [--name work] [--channel auto|msedge|chrome|chromium] [--headless] [--url URL]
-.\.venv\Scripts\python.exe -m ok_use browser status          # running sessions and their CDP URLs
+.\.venv\Scripts\python.exe -m ok_use browser status          # ok-use's own sessions and their CDP URLs
 .\.venv\Scripts\python.exe -m ok_use browser stop [--name work]
 .\.venv\Scripts\python.exe -m ok_use browser delete --name work   # stop and remove the profile
 .\.venv\Scripts\python.exe -m ok_use browser env             # what the playwright_env tool returns
@@ -355,16 +384,14 @@ with session() as s:                  # reuses the running "default" browser, or
 - **Sessions:** each `--name` has its own profile in `%LOCALAPPDATA%\ok-use\browsers\<name>` and its
   own debugging port on 127.0.0.1. `channel="auto"` uses installed Edge, else Chrome, else Playwright's
   bundled Chromium (`python -m playwright install chromium`).
-- **An already-open browser (last resort):** `session(cdp_url="http://127.0.0.1:9222")` attaches to any
-  Chromium browser started with `--remote-debugging-port`. For the user's everyday browser, that means
-  restarting it and the user approving the connection each time, so agents should use the accessibility
-  tools on that window instead. Chrome and Edge refuse a debugging port on the user's
-  default profile, so use a session (or a dedicated `--user-data-dir`) for logins you want to keep.
-- **Don't call `browser.close()`** in a script: it would close the shared browser. Use `browser stop`.
+- **Any other browser:** `session(cdp_url="http://127.0.0.1:9222")` attaches to a Chromium browser
+  started with `--remote-debugging-port`.
+- **Don't call `browser.close()`** in a script: on the user's browser it closes all their windows, and on
+  a session it closes the shared browser. Use `browser stop` for sessions.
 - **Privileges:** a session browser runs with the privileges of whatever started it. Start it from the
   agent's normal shell, not from an elevated one.
-- **Mixing with ok-use tools:** the session browser is an ordinary window, so the window tools can
-  handle what Playwright can't reach (permission prompts, native file dialogs).
+- **Mixing with ok-use tools:** browsers are ordinary windows, so the window tools can handle what
+  Playwright can't reach (permission prompts, native file dialogs).
 
 ## Layout
 
@@ -382,4 +409,4 @@ with session() as s:                  # reuses the running "default" browser, or
 | `ok_use/skill.py` | the skill text that `ok-use setup` installs for Claude Code, Codex and Antigravity |
 | `ok_use/uia.py` | UI Automation: `find_elements`, `element_action`, `element_text` on a dedicated COM thread |
 | `ok_use/advisor.py` | `inspect_window`: classifies a window and returns the plan for it |
-| `ok_use/browser.py` | Playwright sessions: persistent CDP browsers, `session()`, `ok-use browser` CLI |
+| `ok_use/browser.py` | Playwright: attaching to the user's browser (with prompt approval), ok-use's own persistent CDP browsers, `session()`, `ok-use browser` CLI |

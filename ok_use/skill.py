@@ -88,9 +88,10 @@ Call `inspect_window` once per new app and follow its `plan`:
   `element_action` + `element_text`. No coordinates, works on covered windows, costs far less than images.
 - **Games and custom-drawn apps** (no accessibility tree): `screenshot` (small `max_size`), then
   `click`/`key`/`type_text`/`drag`; `mode="foreground"` when background input has no effect.
-- **The user's own browser**: `element_text` / `find_elements` / `element_action` on its window. Never
-  restart it or attach a debugger to it. For other web work use ok-use's own Playwright browser
-  (`ok.playwright_env()` explains it).
+- **Browsers**: Playwright scripts by default. `with ok_use.browser.session() as s:` attaches to the user's
+  own Edge/Chrome without a restart and approves its remote-debugging prompt itself; work in new tabs, close
+  them when done, never `browser.close()`. `session(own=True)` is ok-use's own separate browser.
+  `ok.playwright_env()` explains both. `session()` turns remote debugging on in the browser when it is off.
 
 ## Patterns
 
